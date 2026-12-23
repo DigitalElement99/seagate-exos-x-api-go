@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 
 	"github.com/Seagate/seagate-exos-x-api-go/v2/pkg/common"
 	"k8s.io/klog/v2"
@@ -19,6 +20,21 @@ import (
 
 // systems: Data object storing all system information for all added controllers
 var systems common.SystemsData
+var systemsMu sync.Mutex
+
+// storeSystem: Publish completed system information, replacing the previous entry for that controller
+func storeSystem(s *common.SystemInfo) {
+	systemsMu.Lock()
+	defer systemsMu.Unlock()
+
+	for i, old := range systems.Systems {
+		if old.URL == s.URL {
+			systems.Systems[i] = s
+			return
+		}
+	}
+	systems.Systems = append(systems.Systems, s)
+}
 
 func UpdateHostsAndInitiators(s *common.SystemInfo, client *Client) {
 	logger := klog.FromContext(client.Ctx)
@@ -88,7 +104,6 @@ func AddSystem(url string, client *Client) error {
 		s.IPAddress = s.URL
 		s.Protocol = "http://"
 	}
-	systems.Systems = append(systems.Systems, &s)
 	s.Ports = nil
 
 	// Extract and store controller data, including ports
@@ -166,12 +181,15 @@ func AddSystem(url string, client *Client) error {
 	}
 
 	UpdateHostsAndInitiators(&s, client)
+	storeSystem(&s)
 
 	return nil
 }
 
 // GetSystem: Return the System data object corresponding to the IP Address
 func GetSystem(url string) (*common.SystemInfo, error) {
+	systemsMu.Lock()
+	defer systemsMu.Unlock()
 
 	for _, s := range systems.Systems {
 		if s.URL == url {

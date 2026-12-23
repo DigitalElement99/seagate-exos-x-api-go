@@ -7,16 +7,15 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/Seagate/seagate-exos-x-api-go/v2/pkg/client"
 
 	"k8s.io/klog/v2"
 )
 
-var (
-	configuration = &client.Configuration{}
-	apiClient     *client.APIClient
-)
+// loginTimeout bounds one login request: api.Client.Login holds a lock while it waits.
+const loginTimeout = 15 * time.Second
 
 // GetAddress: Return ip address, handles the case where addr contains protocol
 func GetAddress(addr string) string {
@@ -88,11 +87,14 @@ func Login(ctx context.Context, config *Config) (*client.APIClient, error) {
 	// Add 'datatype: json' in the default header so the MC returns JSON data
 	configuration.DefaultHeader["datatype"] = "json"
 
-	apiClient = client.NewAPIClient(configuration)
+	// Must stay local: concurrent logins sharing one client race on its DefaultHeader map
+	apiClient := client.NewAPIClient(configuration)
 
 	var sessionKey string = ""
 
 	logger.V(3).Info("================================================================================")
+	ctx, cancel := context.WithTimeout(ctx, loginTimeout)
+	defer cancel()
 	resp1, httpRes, err := apiClient.DefaultApi.LoginGet(ctx).Execute()
 	if err == nil && httpRes != nil && httpRes.StatusCode == http.StatusOK {
 		logger.V(3).Info("++ LoginGet",

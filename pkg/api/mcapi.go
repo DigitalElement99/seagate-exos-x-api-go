@@ -7,6 +7,7 @@ import (
 	"crypto/tls"
 	"fmt"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/Seagate/seagate-exos-x-api-go/v2/pkg/client"
@@ -31,6 +32,9 @@ type Client struct {
 	PoolName      string
 	Info          *common.SystemInfo
 	apiClient     *client.APIClient
+	// loginMu serializes changes to the credentials, controller order and session.
+	// Requests in flight read the session without it.
+	loginMu sync.Mutex
 }
 
 // NewClient : Creates an API client by setting up its HTTP transport
@@ -54,6 +58,9 @@ func (client *Client) StoreCredentials(addrs []string, protocol string, username
 	// addr may include protocol and ip address or hostname, or only ip address
 	ipaddress, usingProtocol := common.GetAddressAndProtocol(addrs[0], protocol)
 
+	client.loginMu.Lock()
+	defer client.loginMu.Unlock()
+
 	// Store the login credentials in the Client object
 	client.Username = username
 	client.Password = password
@@ -63,6 +70,9 @@ func (client *Client) StoreCredentials(addrs []string, protocol string, username
 }
 
 func (client *Client) MarkCurrentControllerDown() error {
+	client.loginMu.Lock()
+	defer client.loginMu.Unlock()
+
 	if len(client.Addrs) < 2 {
 		return fmt.Errorf("cannot mark controller down with less than 2 controller IP addresses configured")
 	}
@@ -80,6 +90,9 @@ func (client *Client) MarkCurrentControllerDown() error {
 // Login: Called to log into the storage controller API
 func (myclient *Client) Login(ctx context.Context) (err error) {
 	logger := klog.FromContext(ctx)
+
+	myclient.loginMu.Lock()
+	defer myclient.loginMu.Unlock()
 
 	var api_client *client.APIClient
 	myclient.SessionKey = ""
@@ -129,12 +142,13 @@ func (client *Client) Logout() error {
 // InitSystemInfo: Retrieve and store system information for this client
 func (client *Client) InitSystemInfo() error {
 
-	err := AddSystem(client.CurrentAddr, client)
+	addr := client.CurrentAddr // read once: a concurrent login can switch it
+	err := AddSystem(addr, client)
 	if err != nil {
-		return fmt.Errorf("unable to add system info for ip (%s) ", client.CurrentAddr)
+		return fmt.Errorf("unable to add system info for ip (%s) ", addr)
 	}
 
-	client.Info, err = GetSystem(client.CurrentAddr)
+	client.Info, err = GetSystem(addr)
 	if err == nil {
 		_ = Log(client.Info)
 	}
